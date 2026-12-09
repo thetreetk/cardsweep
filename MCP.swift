@@ -1,5 +1,5 @@
 // MCP.swift - `cardsweep mcp`: a Model Context Protocol server over stdio (one JSON-RPC message per line).
-// What:    lets an AI agent list SD cards, see what CardSweep would remove, and clean (and optionally eject) a card.
+// What:    the `drives` tool: list removable drives, find/remove macOS hidden files, unmount, mount, eject.
 //          Same rules as the app: never touches update_file.tar, never formats, refuses system folders.
 //          The MCP server only works on drives under /Volumes. Cleaning is off unless CARDSWEEP_ALLOW_CLEAN=1.
 // Reads:   stdin.  Writes: stdout (replies), stderr (log).  Deploy: built into the cardsweep binary; run `cardsweep mcp`.
@@ -10,22 +10,19 @@ enum MCPServer {
     static let allowClean = ProcessInfo.processInfo.environment["CARDSWEEP_ALLOW_CLEAN"] == "1"
 
     static let tools: [[String: Any]] = [
-        ["name": "cardsweep_list_cards",
-         "description": "List the SD cards and USB drives that are plugged in, with name, path, size and format. Read-only.",
-         "inputSchema": ["type": "object", "properties": [String: Any]()],
-         "annotations": ["readOnlyHint": true]],
-        ["name": "cardsweep_scan",
-         "description": "Show the macOS hidden files CardSweep would remove from a drive (._ files, .DS_Store, .Spotlight-V100, .Trashes, .fseventsd). Read-only: nothing is deleted.",
-         "inputSchema": ["type": "object", "required": ["path"],
-                         "properties": ["path": ["type": "string", "description": "Drive or folder under /Volumes, e.g. /Volumes/NO NAME"]]],
-         "annotations": ["readOnlyHint": true]],
-        ["name": "cardsweep_clean",
-         "description": "Delete the macOS hidden files from a drive under /Volumes (permanently, not to the Trash). Never touches update_file.tar or any other real file and never formats. Set eject to true to eject the card afterwards; an ejected card has to be unplugged and plugged back in to come back.",
-         "inputSchema": ["type": "object", "required": ["path"],
-                         "properties": ["path": ["type": "string", "description": "Drive or folder under /Volumes"],
-                                        "eject": ["type": "boolean", "description": "Eject the card when done (default false)"]]],
-         "annotations": ["readOnlyHint": false, "destructiveHint": true, "idempotentHint": true]],
+        tool("drives_list", "List the removable drives plugged into this Mac (SD cards, USB sticks): name, path, device, size and format.", [:], [], ro: true),
+        tool("drives_find_hidden", "List the macOS hidden files on a drive: ._ files, .DS_Store, .Spotlight-V100, .Trashes, .fseventsd. Deletes nothing.", pathArg, ["path"], ro: true),
+        tool("drives_remove_hidden", "Delete the macOS hidden files from a drive (permanently, not to the Trash). Never touches update_file.tar or any other real file, never formats.", pathArg, ["path"], ro: false),
+        tool("drives_unmount", "Unmount a drive but keep it powered, so drives_mount can bring it back without unplugging. Returns its device, e.g. disk5.", pathArg, ["path"], ro: false),
+        tool("drives_mount", "Mount a drive again after drives_unmount.", ["device": ["type": "string", "description": "Device from drives_list or drives_unmount, e.g. disk5"]], ["device"], ro: false),
+        tool("drives_eject", "Eject a drive and power it off. It has to be unplugged and plugged back in to come back; use drives_unmount instead if it should come back.", pathArg, ["path"], ro: false),
     ]
+    static let pathArg: [String: Any] = ["path": ["type": "string", "description": "Drive or folder under /Volumes, e.g. /Volumes/NO NAME"]]
+    static func tool(_ name: String, _ desc: String, _ props: [String: Any], _ req: [String], ro: Bool) -> [String: Any] {
+        ["name": name, "description": desc,
+         "inputSchema": ["type": "object", "properties": props, "required": req],
+         "annotations": ["readOnlyHint": ro, "destructiveHint": !ro]]
+    }
 
     static func run() -> Never {
         while let line = readLine(strippingNewline: true) {
@@ -40,8 +37,8 @@ enum MCPServer {
                 reply(["jsonrpc": "2.0", "id": id, "result": [
                     "protocolVersion": params["protocolVersion"] as? String ?? "2025-06-18",
                     "capabilities": ["tools": [String: Any]()],
-                    "serverInfo": ["name": "cardsweep", "version": appVersion],
-                    "instructions": "CardSweep removes macOS hidden files from SD cards (for the SAM unit). Use cardsweep_list_cards, then cardsweep_scan, then cardsweep_clean."]])
+                    "serverInfo": ["name": "drives", "version": appVersion],
+                    "instructions": "Removable drives on this Mac (SD cards, USB sticks). drives_list, then drives_find_hidden / drives_remove_hidden for macOS hidden files, drives_unmount / drives_mount / drives_eject. Only paths under /Volumes."]])
             case "ping":
                 reply(["jsonrpc": "2.0", "id": id, "result": [String: Any]()])
             case "tools/list":
@@ -77,32 +74,56 @@ enum MCPServer {
         return (url, nil)
     }
 
+    static func diskutil(_ args: [String]) -> (Int32, String) {
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/diskutil"); p.arguments = args
+        let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
+        do { try p.run() } catch { return (1, error.localizedDescription) }
+        let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        p.waitUntilExit(); return (p.terminationStatus, out.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Whole-disk device (disk5) for a mounted path.
+    static func device(_ url: URL) -> String? {
+        guard let vol = Cleaner.ejectableVolume(for: url) ?? (try? url.resourceValues(forKeys: [.volumeURLKey]).volume) else { return nil }
+        var fs = statfs(); guard statfs(vol.path, &fs) == 0 else { return nil }
+        let dev = withUnsafePointer(to: &fs.f_mntfromname) { $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) } }
+        guard let r = dev.range(of: #"disk\d+"#, options: .regularExpression) else { return nil }
+        return String(dev[r])
+    }
+
+    static let off = "Changes are turned off on this server (CARDSWEEP_ALLOW_CLEAN is not 1)."
+
     static func call(_ name: String, _ args: [String: Any]) -> (String, Bool) {
-        switch name {
-        case "cardsweep_list_cards":
-            let cards = Cleaner.cardVolumes().map { ["name": $0.lastPathComponent, "path": $0.path, "about": Cleaner.describe($0)] }
-            return (json(["cards": cards]), false)
-        case "cardsweep_scan", "cardsweep_clean":
-            let (u, err) = target(args)
-            guard let root = u else { return (err ?? "bad path", true) }
+        if name == "drives_list" {
+            let cards = Cleaner.cardVolumes().map { ["name": $0.lastPathComponent, "path": $0.path, "device": device($0) ?? "", "about": Cleaner.describe($0)] }
+            return (json(["drives": cards]), false)
+        }
+        if name == "drives_mount" {
+            guard allowClean else { return (off, true) }
+            guard let d = args["device"] as? String, d.range(of: #"^disk\d+$"#, options: .regularExpression) != nil else { return ("device must look like disk5", true) }
+            let (rc, out) = diskutil(["mountDisk", d]); return (out, rc != 0)
+        }
+        guard ["drives_find_hidden", "drives_remove_hidden", "drives_unmount", "drives_eject"].contains(name) else { return ("unknown tool \(name)", true) }
+        let (u, err) = target(args)
+        guard let root = u else { return (err ?? "bad path", true) }
+        if name == "drives_find_hidden" {
             let found = Cleaner.scan(root)
-            if name == "cardsweep_scan" {
-                return (json(["path": root.path, "count": found.count, "summary": Cleaner.summary(found),
-                              "items": found.prefix(200).map(\.path)]), false)
-            }
-            guard allowClean else { return ("Cleaning is turned off on this server (CARDSWEEP_ALLOW_CLEAN is not 1).", true) }
+            return (json(["path": root.path, "count": found.count, "summary": Cleaner.summary(found), "items": found.prefix(200).map(\.path)]), false)
+        }
+        guard allowClean else { return (off, true) }
+        switch name {
+        case "drives_remove_hidden":
+            let found = Cleaner.scan(root)
             let failed = Cleaner.remove(found, under: root)
-            var out: [String: Any] = ["path": root.path, "removed": found.count - failed.count, "failed": failed,
-                                      "left": Cleaner.scan(root).count, "summary": Cleaner.summary(found)]
-            if args["eject"] as? Bool == true {
-                if let vol = Cleaner.ejectableVolume(for: root) {
-                    do { try NSWorkspace.shared.unmountAndEjectDevice(at: vol); out["ejected"] = vol.path }
-                    catch { out["eject_error"] = error.localizedDescription }
-                } else { out["eject_error"] = "not an ejectable drive" }
-            }
-            return (json(out), !failed.isEmpty)
+            return (json(["path": root.path, "removed": found.count - failed.count, "failed": failed,
+                          "left": Cleaner.scan(root).count, "summary": Cleaner.summary(found)]), !failed.isEmpty)
+        case "drives_unmount":
+            guard let d = device(root) else { return ("no device found for \(root.path)", true) }
+            let (rc, out) = diskutil(["unmountDisk", d]); return (json(["device": d, "result": out]), rc != 0)
         default:
-            return ("unknown tool \(name)", true)
+            guard let vol = Cleaner.ejectableVolume(for: root) else { return ("not an ejectable drive", true) }
+            do { try NSWorkspace.shared.unmountAndEjectDevice(at: vol); return ("ejected \(vol.path)", false) }
+            catch { return ("eject failed: \(error.localizedDescription)", true) }
         }
     }
 }

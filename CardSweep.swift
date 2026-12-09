@@ -12,7 +12,7 @@
 
 import AppKit
 
-let appVersion = "1.0.0"
+let appVersion = "1.1.0"
 
 // MARK: - The rules (one place, shared by the menu and the command line)
 

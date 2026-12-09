@@ -62,8 +62,18 @@ It keeps no settings or data.
 
 ## MCP server
 
-`cardsweep mcp` runs CardSweep as an MCP server over stdio, so Claude or another agent can use it. It has three tools: `cardsweep_list_cards`, `cardsweep_scan` (read-only), and `cardsweep_clean`, which removes files and can eject the card if asked. It only works on drives under `/Volumes`, and cleaning is off unless `CARDSWEEP_ALLOW_CLEAN=1` is set.
+`cardsweep mcp` runs an MCP server over stdio. It's named `drives`, after what it works on. Its tools are raw actions on removable drives:
+
+| Tool | What it does |
+|---|---|
+| `drives_list` | Lists the SD cards and USB sticks that are plugged in: path, device, size and format |
+| `drives_find_hidden` | Lists the macOS hidden files on a drive. Read-only |
+| `drives_remove_hidden` | Deletes them. Never touches `update_file.tar` or real files |
+| `drives_unmount` / `drives_mount` | Takes a drive offline and brings it back, without unplugging it |
+| `drives_eject` | Ejects the drive and powers it off. It has to be replugged to come back |
+
+It only works on paths under `/Volumes`. Anything that changes a drive is off unless `CARDSWEEP_ALLOW_CLEAN=1` is set.
 
 ```json
-{ "mcpServers": { "cardsweep": { "command": "/opt/homebrew/bin/cardsweep", "args": ["mcp"], "env": { "CARDSWEEP_ALLOW_CLEAN": "1" } } } }
+{ "mcpServers": { "drives": { "command": "/opt/homebrew/bin/cardsweep", "args": ["mcp"], "env": { "CARDSWEEP_ALLOW_CLEAN": "1" } } } }
 ```
