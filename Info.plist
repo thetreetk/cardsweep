@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Info.plist - CardSweep.app bundle settings. LSUIElement keeps it out of the Dock (menu bar only). -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key><string>CardSweep</string>
+	<key>CFBundleDisplayName</key><string>CardSweep</string>
+	<key>CFBundleIdentifier</key><string>io.github.thetreetk.cardsweep</string>
+	<key>CFBundleExecutable</key><string>cardsweep</string>
+	<key>CFBundleIconFile</key><string>CardSweep</string>
+	<key>CFBundleIconName</key><string>CardSweep</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>VERSION</string>
+	<key>CFBundleVersion</key><string>VERSION</string>
+	<key>LSMinimumSystemVersion</key><string>13.0</string>
+	<key>LSUIElement</key><true/>
+	<key>NSHumanReadableCopyright</key><string>MIT License</string>
+	<key>NSRemovableVolumesUsageDescription</key><string>CardSweep removes macOS hidden files from the card you choose.</string>
+</dict>
+</plist>
