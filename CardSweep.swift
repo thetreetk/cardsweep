@@ -12,7 +12,7 @@
 
 import AppKit
 
-let appVersion = "1.1.0"
+let appVersion = "1.1.1"
 
 // MARK: - The rules (one place, shared by the menu and the command line)
 
@@ -62,6 +62,11 @@ enum Cleaner {
         let rootPath = root.standardizedFileURL.path
         let base = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
         var failed: [String] = []
+        // Spotlight holds its index open while it indexes the card, so the delete fails. Turn indexing off for this
+        // volume first (mdutil -i off needs no admin for a removable drive); the setting lives in the index we delete.
+        if items.contains(where: { $0.lastPathComponent == ".Spotlight-V100" }), let vol = volumeRoot(root) {
+            stopSpotlight(vol)
+        }
         for item in items {
             let p = item.standardizedFileURL.path
             guard p.hasPrefix(base), isJunk(item.lastPathComponent) else { failed.append("\(p): outside the chosen folder"); continue }
@@ -69,6 +74,16 @@ enum Cleaner {
             catch { if FileManager.default.fileExists(atPath: p) { failed.append("\(p): \(error.localizedDescription)") } }
         }
         return failed
+    }
+
+    static func volumeRoot(_ url: URL) -> URL? {
+        (try? url.resourceValues(forKeys: [.volumeURLKey]))?.volume
+    }
+
+    static func stopSpotlight(_ vol: URL) {
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/mdutil"); p.arguments = ["-i", "off", vol.path]
+        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        if (try? p.run()) != nil { p.waitUntilExit(); Thread.sleep(forTimeInterval: 1) }
     }
 
     /// "23 ._ files, 4 .DS_Store files, the Spotlight index" - what a list of matches is, in words.
